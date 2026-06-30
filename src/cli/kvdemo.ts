@@ -1,6 +1,7 @@
 #!/usr/bin/env ts-node
 import { Command } from 'commander';
 import axios, { AxiosError } from 'axios';
+import { runPartitionDuringWrite } from '../../scenarios/partitionDuringWrite';
 
 const LEADER_URL = process.env.LEADER_URL ?? 'http://localhost:3001';
 const FOLLOWER_URL = process.env.FOLLOWER_URL ?? 'http://localhost:3002';
@@ -124,6 +125,22 @@ program
     }
     if (!opts.node || opts.node === 'follower') {
       await status(FOLLOWER_URL, 'follower');
+    }
+  });
+
+program
+  .command('scenario <action> <name>')
+  .description('Run a scripted demo scenario')
+  .action(async (action: string, name: string) => {
+    if (action !== 'run') {
+      console.error(`Unknown action "${action}". Use: scenario run <name>`);
+      process.exit(1);
+    }
+    if (name === 'partition-during-write') {
+      await runPartitionDuringWrite();
+    } else {
+      console.error(`Unknown scenario "${name}". Available: partition-during-write`);
+      process.exit(1);
     }
   });
 
