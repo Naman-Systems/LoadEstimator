@@ -1,6 +1,6 @@
 import express, { Request, Response } from 'express';
 import { replicateToPeer, ReplicationResult, getReplicationStats } from './replication';
-import { isPartitioned, createPartitionRouter } from './partitionControl';
+import { isPartitioned, createPartitionRouter, incrementRefusedWrites, recordMissedWrite } from './partitionControl';
 
 const app = express();
 app.use(express.json());
@@ -29,6 +29,8 @@ app.put('/kv/:key', async (req: Request, res: Response) => {
   if (NODE_ROLE === 'leader') {
     if (isPartitioned()) {
       failedWrites++;
+      incrementRefusedWrites();
+      recordMissedWrite(key, value);
       res.status(503).json({
         error: 'CP mode: cannot reach quorum — partition is active. Write refused.',
         role: NODE_ROLE,
