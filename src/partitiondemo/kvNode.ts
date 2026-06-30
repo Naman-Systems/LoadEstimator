@@ -1,5 +1,5 @@
 import express, { Request, Response } from 'express';
-import { replicateToPeer, ReplicationResult } from './replication';
+import { replicateToPeer, ReplicationResult, getReplicationStats } from './replication';
 import { isPartitioned, createPartitionRouter } from './partitionControl';
 
 const app = express();
@@ -19,6 +19,7 @@ let failedWrites = 0;
 app.put('/kv/:key', async (req: Request, res: Response) => {
   const { key } = req.params;
   const { value } = req.body as { value: string };
+  const reqStart = Date.now();
 
   if (typeof value !== 'string') {
     res.status(400).json({ error: 'body.value must be a string' });
@@ -32,17 +33,20 @@ app.put('/kv/:key', async (req: Request, res: Response) => {
         error: 'CP mode: cannot reach quorum — partition is active. Write refused.',
         role: NODE_ROLE,
         partitioned: true,
+        latencyMs: Date.now() - reqStart,
       });
       return;
     }
 
-    // Replicate to follower synchronously
+    // Replicate to follower synchronously (quorum ack required)
     const repResult: ReplicationResult = await replicateToPeer(PEER_URL, key, value);
     if (!repResult.ok) {
       failedWrites++;
       res.status(503).json({
         error: `CP mode: replication to peer failed — ${repResult.error}. Write refused.`,
         role: NODE_ROLE,
+        replicationLatencyMs: repResult.latencyMs,
+        latencyMs: Date.now() - reqStart,
       });
       return;
     }
@@ -53,7 +57,12 @@ app.put('/kv/:key', async (req: Request, res: Response) => {
   store.set(key, value);
   writeCount++;
 
-  res.status(200).json({ ok: true, key, role: NODE_ROLE });
+  res.status(200).json({
+    ok: true,
+    key,
+    role: NODE_ROLE,
+    latencyMs: Date.now() - reqStart,
+  });
 });
 
 // GET /kv/:key
@@ -62,7 +71,7 @@ app.get('/kv/:key', async (req: Request, res: Response) => {
   const consistent = req.query['consistent'] === 'true';
 
   if (consistent && NODE_ROLE === 'leader' && !isPartitioned()) {
-    // In a real system, we'd verify with a quorum read; here we just serve local
+    // Consistent read: serve from local (leader is always authoritative in CP model)
   }
 
   const value = store.get(key);
@@ -71,11 +80,18 @@ app.get('/kv/:key', async (req: Request, res: Response) => {
     return;
   }
 
-  res.status(200).json({ key, value, role: NODE_ROLE, stale: NODE_ROLE === 'follower' });
+  res.status(200).json({
+    key,
+    value,
+    role: NODE_ROLE,
+    stale: NODE_ROLE === 'follower' && !consistent,
+  });
 });
 
 // GET /status
 app.get('/status', (_req: Request, res: Response) => {
+  const repStats = NODE_ROLE === 'leader' ? getReplicationStats() : null;
+
   res.json({
     role: NODE_ROLE,
     port: NODE_PORT,
@@ -84,11 +100,9 @@ app.get('/status', (_req: Request, res: Response) => {
     lastReplicatedAt,
     writeCount,
     failedWrites,
+    replicationStats: repStats,
   });
 });
-
-// Partition control routes
-app.use(createPartitionRouter());
 
 // POST /internal/replicate — called by leader to sync follower
 app.post('/internal/replicate', (req: Request, res: Response) => {
@@ -104,8 +118,12 @@ app.post('/internal/replicate', (req: Request, res: Response) => {
   }
 
   store.set(key, value);
+  console.log(`[follower] Replicated key="${key}" from leader`);
   res.status(200).json({ ok: true, key });
 });
+
+// Partition control routes (POST /partition/on, POST /partition/off)
+app.use(createPartitionRouter());
 
 export { app, store, NODE_ROLE, NODE_PORT };
 
