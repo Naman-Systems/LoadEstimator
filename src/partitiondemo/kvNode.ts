@@ -15,7 +15,6 @@ let lastReplicatedAt: string | null = null;
 let writeCount = 0;
 let failedWrites = 0;
 
-// PUT /kv/:key
 app.put('/kv/:key', async (req: Request, res: Response) => {
   const { key } = req.params;
   const { value } = req.body as { value: string };
@@ -40,7 +39,6 @@ app.put('/kv/:key', async (req: Request, res: Response) => {
       return;
     }
 
-    // Replicate to follower synchronously (quorum ack required)
     const repResult: ReplicationResult = await replicateToPeer(PEER_URL, key, value);
     if (!repResult.ok) {
       failedWrites++;
@@ -67,15 +65,9 @@ app.put('/kv/:key', async (req: Request, res: Response) => {
   });
 });
 
-// GET /kv/:key
 app.get('/kv/:key', async (req: Request, res: Response) => {
   const { key } = req.params;
   const consistent = req.query['consistent'] === 'true';
-
-  if (consistent && NODE_ROLE === 'leader' && !isPartitioned()) {
-    // Consistent read: serve from local (leader is always authoritative in CP model)
-  }
-
   const value = store.get(key);
   if (value === undefined) {
     res.status(404).json({ error: `Key "${key}" not found`, role: NODE_ROLE });
@@ -90,7 +82,6 @@ app.get('/kv/:key', async (req: Request, res: Response) => {
   });
 });
 
-// GET /status
 app.get('/status', (_req: Request, res: Response) => {
   const repStats = NODE_ROLE === 'leader' ? getReplicationStats() : null;
 
@@ -106,7 +97,6 @@ app.get('/status', (_req: Request, res: Response) => {
   });
 });
 
-// POST /internal/replicate — called by leader to sync follower
 app.post('/internal/replicate', (req: Request, res: Response) => {
   if (isPartitioned()) {
     res.status(503).json({ error: 'Node is partitioned, refusing replication' });
@@ -124,7 +114,6 @@ app.post('/internal/replicate', (req: Request, res: Response) => {
   res.status(200).json({ ok: true, key });
 });
 
-// Partition control routes (POST /partition/on, POST /partition/off)
 app.use(createPartitionRouter());
 
 export { app, store, NODE_ROLE, NODE_PORT };

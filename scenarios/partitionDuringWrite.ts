@@ -1,15 +1,3 @@
-/**
- * Scenario: partition-during-write
- *
- * Demonstrates CP-mode behavior of the 2-node KV store:
- * 1. Both nodes up — write 3 keys successfully
- * 2. Toggle partition ON
- * 3. Attempt 3 more writes — all should fail with 503
- * 4. Toggle partition OFF (heal)
- * 5. Verify all pre-partition keys are readable
- * 6. Print step-by-step trace with latencies and summary table
- */
-
 import axios, { AxiosError } from 'axios';
 
 const LEADER_URL = process.env.LEADER_URL ?? 'http://localhost:3001';

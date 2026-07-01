@@ -29,11 +29,9 @@ export function compute(input: QueueingInput): QueueingResult {
   if (replicationFactor < 1) throw new Error('replicationFactor must be >= 1');
 
   const perNodeRps = rps / nodes;
-
-  // Service rate: requests per second a single node can handle
   const serviceRatePerNode = 1000 / cpuPerReqMs;
 
-  // Utilization: replicationFactor multiplies write load per node
+  // replicationFactor multiplies write load per node
   const utilization = (perNodeRps * replicationFactor) / serviceRatePerNode;
 
   let warning: string | null = null;
@@ -45,24 +43,21 @@ export function compute(input: QueueingInput): QueueingResult {
     warning = `Approaching instability: utilization ρ = ${utilization.toFixed(3)} >= 0.9.`;
   }
 
-  // M/M/1 mean queue length (includes server): L = ρ / (1 - ρ)
-  // Clamp to avoid division by zero or negative
+  // M/M/1: L = ρ / (1 - ρ), clamped to avoid div-by-zero at saturation
   const safeDenom = Math.max(1 - utilization, 0.0001);
   const meanQueueLength = utilization / safeDenom;
 
-  // Mean wait time (Little's Law): W = L / λ_node, converted to ms
-  // λ_node = perNodeRps (effective arrival rate at one node)
+  // Little's Law: W = L / λ
   const lambdaNode = perNodeRps > 0 ? perNodeRps : 0.0001;
   const meanWaitMs = (meanQueueLength / lambdaNode) * 1000;
 
-  // Percentile approximations (exponential distribution)
+  // exponential distribution percentile approximations
   const p50Ms = meanWaitMs * 0.69;
   const p95Ms = meanWaitMs * 3.0;
   const p99Ms = meanWaitMs * 4.6;
 
   const headroomPct = (1 - utilization) * 100;
 
-  // Max sustainable RPS: at 90% utilization cap, accounting for replication
   const maxSustainableRps = (serviceRatePerNode * 0.9 * nodes) / replicationFactor;
 
   return {
