@@ -116,11 +116,10 @@ app.post('/internal/replicate', (req: Request, res: Response) => {
 
 app.use(createPartitionRouter());
 
-export { app, store, NODE_ROLE, NODE_PORT };
-
-// Start server only when run directly (not imported in tests)
-if (require.main === module) {
+export function start(): void {
   app.listen(NODE_PORT, () => {
     console.log(`[kvnode] role=${NODE_ROLE} port=${NODE_PORT} peer=${PEER_URL}`);
   });
 }
+
+export { app, store, NODE_ROLE, NODE_PORT };
