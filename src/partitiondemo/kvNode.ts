@@ -1,6 +1,13 @@
 import express, { Request, Response } from 'express';
 import { replicateToPeer, ReplicationResult, getReplicationStats } from './replication';
-import { isPartitioned, createPartitionRouter, incrementRefusedWrites, recordMissedWrite } from './partitionControl';
+import {
+  isPartitioned,
+  createPartitionRouter,
+  incrementRefusedWrites,
+  recordMissedWrite,
+  getMode,
+  ReconcileEntry,
+} from './partitionControl';
 
 const app = express();
 app.use(express.json());
@@ -27,6 +34,22 @@ app.put('/kv/:key', async (req: Request, res: Response) => {
 
   if (NODE_ROLE === 'leader') {
     if (isPartitioned()) {
+      if (getMode() === 'ap') {
+        store.set(key, value);
+        writeCount++;
+        recordMissedWrite(key, value);
+        res.status(202).json({
+          ok: true,
+          key,
+          role: NODE_ROLE,
+          mode: 'ap',
+          queued: true,
+          note: 'AP mode: applied locally, replication queued until partition heals',
+          latencyMs: Date.now() - reqStart,
+        });
+        return;
+      }
+
       failedWrites++;
       incrementRefusedWrites();
       recordMissedWrite(key, value);
@@ -88,6 +111,7 @@ app.get('/status', (_req: Request, res: Response) => {
   res.json({
     role: NODE_ROLE,
     port: NODE_PORT,
+    mode: getMode(),
     partitioned: isPartitioned(),
     storeSize: store.size,
     lastReplicatedAt,
@@ -114,7 +138,19 @@ app.post('/internal/replicate', (req: Request, res: Response) => {
   res.status(200).json({ ok: true, key });
 });
 
-app.use(createPartitionRouter());
+async function reconcileWithPeer(
+  writes: Array<{ key: string; value: string; timestamp: string }>
+): Promise<ReconcileEntry[]> {
+  const log: ReconcileEntry[] = [];
+  for (const w of writes) {
+    const result = await replicateToPeer(PEER_URL, w.key, w.value);
+    if (result.ok) lastReplicatedAt = new Date().toISOString();
+    log.push({ key: w.key, value: w.value, ok: result.ok, latencyMs: result.latencyMs, error: result.error });
+  }
+  return log;
+}
+
+app.use(createPartitionRouter(NODE_ROLE === 'leader' ? reconcileWithPeer : undefined));
 
 export function start(): void {
   app.listen(NODE_PORT, () => {

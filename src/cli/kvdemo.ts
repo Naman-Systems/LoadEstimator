@@ -2,6 +2,7 @@
 import { Command } from 'commander';
 import axios, { AxiosError } from 'axios';
 import { runPartitionDuringWrite } from '../../scenarios/partitionDuringWrite';
+import { runPartitionDuringWriteAp } from '../../scenarios/partitionDuringWriteAp';
 
 const LEADER_URL = process.env.LEADER_URL ?? 'http://localhost:3001';
 const FOLLOWER_URL = process.env.FOLLOWER_URL ?? 'http://localhost:3002';
@@ -58,12 +59,31 @@ async function partition(action: 'on' | 'off'): Promise<void> {
   }
 }
 
+async function mode(value?: string): Promise<void> {
+  try {
+    if (!value) {
+      const res = await axios.get(`${LEADER_URL}/mode`, { timeout: 5000 });
+      console.log(`Consistency mode: ${(res.data as { mode: string }).mode.toUpperCase()}`);
+      return;
+    }
+    if (value !== 'cp' && value !== 'ap') {
+      console.error('mode must be "cp" or "ap"');
+      process.exit(1);
+    }
+    const res = await axios.post(`${LEADER_URL}/mode/${value}`, {}, { timeout: 5000 });
+    console.log(`Consistency mode set to ${(res.data as { mode: string }).mode.toUpperCase()}`);
+  } catch (err) {
+    const axErr = err as AxiosError;
+    console.error(`mode FAILED: ${axErr.message}`);
+  }
+}
+
 async function status(url: string, nodeName: string): Promise<void> {
   try {
     const res = await axios.get(`${url}/status`, { timeout: 5000 });
     const data = res.data as Record<string, unknown>;
     console.log(`\n  [${nodeName.toUpperCase()}] ${url}`);
-    console.log(`  role=${data['role']}  port=${data['port']}  partitioned=${data['partitioned']}`);
+    console.log(`  role=${data['role']}  port=${data['port']}  mode=${data['mode'] ?? 'n/a'}  partitioned=${data['partitioned']}`);
     console.log(`  storeSize=${data['storeSize']}  writes=${data['writeCount']}  failedWrites=${data['failedWrites']}`);
     if (data['lastReplicatedAt']) {
       console.log(`  lastReplicatedAt=${data['lastReplicatedAt']}`);
@@ -116,6 +136,13 @@ program
   });
 
 program
+  .command('mode [value]')
+  .description('Get or set consistency mode (cp|ap)')
+  .action(async (value?: string) => {
+    await mode(value);
+  });
+
+program
   .command('status')
   .description('Show status of leader and/or follower')
   .option('--node <node>', 'Specific node to query (leader or follower). Default: both')
@@ -138,8 +165,10 @@ program
     }
     if (name === 'partition-during-write') {
       await runPartitionDuringWrite();
+    } else if (name === 'partition-during-write-ap') {
+      await runPartitionDuringWriteAp();
     } else {
-      console.error(`Unknown scenario "${name}". Available: partition-during-write`);
+      console.error(`Unknown scenario "${name}". Available: partition-during-write, partition-during-write-ap`);
       process.exit(1);
     }
   });

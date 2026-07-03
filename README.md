@@ -145,6 +145,8 @@ node bin/kvdemo.js partition on              # activate partition
 node bin/kvdemo.js put city "Mumbai"         # fails: 503 CP mode
 node bin/kvdemo.js partition off             # heal
 node bin/kvdemo.js status                   # show both node states
+node bin/kvdemo.js mode                      # show consistency mode
+node bin/kvdemo.js mode ap                   # switch to AP mode (see below)
 ```
 
 ### Scripted demo scenario
@@ -172,6 +174,39 @@ Runs through 7 phases automatically and prints a trace + summary. Good for recor
   Total operations : 6   Successful: 3   Failed (expected): 3
 ```
 
+### AP mode (availability over consistency)
+
+CP mode is the default. Switch the leader to AP mode and, during a partition, it
+accepts writes locally (HTTP 202) and queues them instead of refusing. When the
+partition heals, the queued writes are replayed to the follower and the two nodes
+reconverge — availability is preserved at the cost of temporary inconsistency.
+
+Set the mode at startup with `CONSISTENCY_MODE=ap`, or flip it at runtime:
+
+```bash
+node bin/kvdemo.js mode ap
+node bin/kvdemo.js scenario run partition-during-write-ap
+```
+
+```
+  Phase 4: Writing during partition (expect 202 Accepted, queued)
+  [06] [+] PUT [gamma=3] | 12ms | AP mode: applied locally, replication queued until partition heals
+
+  Phase 5: Follower has NOT seen the queued writes yet (inconsistency)
+  [08] [+] GET@follower [gamma] | 12ms | not found — as expected during partition
+
+  Phase 6: Healing partition — queued writes replay to follower
+  [10] [-] PARTITION OFF | 51ms | Partition healed, replayed 2 queued write(s) to follower
+
+  Phase 7: Follower is now consistent with the leader
+  [11] [+] GET@follower [gamma] | 11ms | value="3"
+```
+
+| Mode | Write during partition | On heal |
+|------|------------------------|---------|
+| CP (default) | rejected with `503` | nothing to reconcile |
+| AP | accepted with `202`, queued locally | queued writes replayed to follower |
+
 ---
 
 ## Project structure
@@ -190,7 +225,8 @@ src/
     loadest.ts          loadest CLI entry
     kvdemo.ts           kvdemo CLI entry
 scenarios/
-  partitionDuringWrite.ts   7-phase scripted scenario
+  partitionDuringWrite.ts     CP-mode scripted scenario
+  partitionDuringWriteAp.ts   AP-mode scripted scenario
 tests/
   queueing.test.ts      11 unit tests (M/M/1 formulas)
   partition.test.ts     7 tests (KV store, replication, CP mode)
