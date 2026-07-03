@@ -4,7 +4,7 @@ import request from 'supertest';
 // We need supertest — add to devDeps. For now use axios directly against the app.
 // Import app directly (not started as a server)
 import { app, store } from '../src/partitiondemo/kvNode';
-import { setPartitioned, clearMissedWrites } from '../src/partitiondemo/partitionControl';
+import { setPartitioned, clearMissedWrites, setMode, getMissedWrites } from '../src/partitiondemo/partitionControl';
 import * as replication from '../src/partitiondemo/replication';
 
 // Clear store between tests by direct Map manipulation
@@ -15,6 +15,7 @@ function clearStore(): void {
 beforeEach(() => {
   clearStore();
   setPartitioned(false);
+  setMode('cp');
   clearMissedWrites();
   vi.restoreAllMocks();
 });
@@ -95,6 +96,44 @@ describe('partition control — CP mode', () => {
     const res = await makeRequest('GET', '/kv/pre', null);
     expect(res.status).toBe(200);
     expect(res.body.value).toBe('before');
+  });
+});
+
+describe('partition control — AP mode', () => {
+  it('accepts a write with 202 during partition and applies it locally', async () => {
+    setMode('ap');
+    setPartitioned(true);
+
+    const res = await makeRequest('PUT', '/kv/apkey', { value: 'v' });
+
+    expect(res.status).toBe(202);
+    expect(res.body.queued).toBe(true);
+    expect(store.get('apkey')).toBe('v');
+  });
+
+  it('queues each accepted write for later replay', async () => {
+    setMode('ap');
+    setPartitioned(true);
+
+    await makeRequest('PUT', '/kv/one', { value: '1' });
+    await makeRequest('PUT', '/kv/two', { value: '2' });
+
+    const queued = getMissedWrites();
+    expect(queued.map(w => w.key)).toEqual(['one', 'two']);
+  });
+
+  it('replays queued writes to the peer on heal', async () => {
+    const spy = vi.spyOn(replication, 'replicateToPeer').mockResolvedValue({ ok: true, latencyMs: 1 });
+    setMode('ap');
+    setPartitioned(true);
+    await makeRequest('PUT', '/kv/queued', { value: 'q' });
+
+    const res = await makeRequest('POST', '/partition/off', null);
+
+    expect(res.status).toBe(200);
+    expect(spy).toHaveBeenCalledWith(expect.any(String), 'queued', 'q');
+    expect(res.body.reconciliation).toHaveLength(1);
+    expect(getMissedWrites()).toHaveLength(0);
   });
 });
 

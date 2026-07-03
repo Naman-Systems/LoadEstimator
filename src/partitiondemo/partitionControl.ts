@@ -1,16 +1,36 @@
 import { Request, Response, Router } from 'express';
 
+export type ConsistencyMode = 'cp' | 'ap';
+
+interface StoredWrite {
+  key: string;
+  value: string;
+  timestamp: string;
+}
+
+export interface ReconcileEntry {
+  key: string;
+  value: string;
+  ok: boolean;
+  latencyMs?: number;
+  error?: string;
+}
+
+export type ReconcileFn = (writes: StoredWrite[]) => Promise<ReconcileEntry[]>;
+
 interface PartitionState {
   active: boolean;
+  mode: ConsistencyMode;
   activatedAt: string | null;
   healedAt: string | null;
   partitionCount: number;
-  missedWrites: Array<{ key: string; value: string; timestamp: string }>;
+  missedWrites: StoredWrite[];
   refusedWriteCount: number;
 }
 
 const state: PartitionState = {
   active: false,
+  mode: process.env.CONSISTENCY_MODE === 'ap' ? 'ap' : 'cp',
   activatedAt: null,
   healedAt: null,
   partitionCount: 0,
@@ -20,6 +40,14 @@ const state: PartitionState = {
 
 export function isPartitioned(): boolean {
   return state.active;
+}
+
+export function getMode(): ConsistencyMode {
+  return state.mode;
+}
+
+export function setMode(mode: ConsistencyMode): void {
+  state.mode = mode;
 }
 
 export function setPartitioned(value: boolean): void {
@@ -44,7 +72,7 @@ export function incrementRefusedWrites(): void {
   state.refusedWriteCount++;
 }
 
-export function getMissedWrites(): Array<{ key: string; value: string; timestamp: string }> {
+export function getMissedWrites(): StoredWrite[] {
   return [...state.missedWrites];
 }
 
@@ -56,8 +84,23 @@ export function getPartitionState(): PartitionState {
   return { ...state, missedWrites: [...state.missedWrites] };
 }
 
-export function createPartitionRouter(): Router {
+export function createPartitionRouter(reconcile?: ReconcileFn): Router {
   const router = Router();
+
+  router.get('/mode', (_req: Request, res: Response) => {
+    res.json({ mode: state.mode });
+  });
+
+  router.post('/mode/:mode', (req: Request, res: Response) => {
+    const mode = req.params.mode;
+    if (mode !== 'cp' && mode !== 'ap') {
+      res.status(400).json({ error: 'mode must be "cp" or "ap"' });
+      return;
+    }
+    setMode(mode);
+    console.log(`[mode] consistency mode set to ${mode.toUpperCase()}`);
+    res.json({ ok: true, mode });
+  });
 
   router.post('/partition/on', (_req: Request, res: Response) => {
     if (state.active) {
@@ -74,7 +117,7 @@ export function createPartitionRouter(): Router {
     });
   });
 
-  router.post('/partition/off', (_req: Request, res: Response) => {
+  router.post('/partition/off', async (_req: Request, res: Response) => {
     if (!state.active) {
       res.json({ ok: true, partitioned: false, message: 'Partition already healed' });
       return;
@@ -82,14 +125,25 @@ export function createPartitionRouter(): Router {
 
     const missed = getMissedWrites();
     setPartitioned(false);
+
+    let reconciliation: ReconcileEntry[] | null = null;
+    if (state.mode === 'ap' && reconcile && missed.length > 0) {
+      console.log(`[partition] HEALED — replaying ${missed.length} queued write(s) to peer (AP mode)`);
+      reconciliation = await reconcile(missed);
+      const replayed = reconciliation.filter(r => r.ok).length;
+      console.log(`[partition] reconciliation complete: ${replayed}/${reconciliation.length} replayed`);
+    } else {
+      console.log(`[partition] HEALED — node reconnected. Missed writes: ${missed.length}`);
+    }
     clearMissedWrites();
 
-    console.log(`[partition] HEALED — node reconnected. Missed writes: ${missed.length}`);
     res.json({
       ok: true,
       partitioned: false,
+      mode: state.mode,
       healedAt: state.healedAt,
       missedWritesDuringPartition: missed,
+      reconciliation,
     });
   });
 
