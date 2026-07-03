@@ -8,7 +8,7 @@
     "test:watch": "vitest",
     "build": "tsc",
     "loadest": "ts-node src/cli/loadest.ts",
-    "kvnode": "ts-node src/cli/kvnode.ts",
+    "kvnode": "node bin/kvnode.js",
     "kvdemo": "ts-node src/cli/kvdemo.ts"
   },
   "bin": {
